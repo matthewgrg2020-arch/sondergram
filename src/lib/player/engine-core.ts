@@ -383,9 +383,8 @@ export function setBackgroundOutput(on) {
 export function applyEq(gains: number[]) {
   lastGains = gains.slice();
   const eng = ensureEngine();
-  const n = Math.min(eng.filters.length, lastGains.length);
-  for (let i = 0; i < n; i++) eng.filters[i].gain.value = finite(lastGains[i], 0);
-  if (!forceDirectIbApple() && dspActive() && engine && !engine.graphActive) {
+  applyCombinedEq(eng);
+  if (dspActive() && engine && !engine.graphActive) {
     setBackgroundOutput(false);
   }
 }
@@ -395,10 +394,47 @@ export function applyPreamp(db: number) {
 }
 export function setBassLock(db: number) { bassLockDb = finite(db, 0); }
 export function setIsolateMode(m: string) { ensureEngine().isolateMode = m as IsolateMode; }
+const REMASTER_CURVE: Record<string, number[]> = {
+  off: [0, 0, 0, 0, 0],
+  clean: [0, 0, 1.5, 2.2, 1.2],
+  full: [3.2, 1.6, 0.4, 2, 1.4],
+  vinyl: [2.2, 0.4, -0.8, -1.6, -2.8],
+  loud: [2.4, 1.2, 1, 0.8, 0.2],
+};
+
+function applyCombinedEq(eng) {
+  const curve = REMASTER_CURVE[eng.remaster] || REMASTER_CURVE.off;
+  const amt = finite(eng.remasterAmt ?? 0.7, 0.7);
+  const n = Math.min(eng.filters.length, lastGains.length || eng.filters.length);
+  for (let i = 0; i < eng.filters.length; i++) {
+    const base = i < lastGains.length ? finite(lastGains[i], 0) : 0;
+    const add = (curve[i] || 0) * amt;
+    eng.filters[i].gain.value = base + add;
+  }
+  let pre = lastPreamp;
+  if (eng.remaster === "loud") pre += 3 * amt;
+  else if (eng.remaster === "full") pre += 1.4 * amt;
+  else if (eng.remaster === "clean") pre += 0.6 * amt;
+  eng.preamp.gain.value = dbToGain(pre);
+}
+
+function rewireSpatial(eng) {
+  const from = eng.filters.length ? eng.filters[eng.filters.length - 1] : eng.preamp;
+  try { from.disconnect(); } catch {}
+  wireSpatial(eng.spatial, from, eng.gain);
+}
+
+function engageGraphIfNeeded(eng) {
+  if (!dspActive()) return;
+  if (!eng.graphActive) setBackgroundOutput(false);
+}
+
 export function setSpatialMode(p: string, a?: number) {
   const eng = ensureEngine();
   applySpatialState(eng.spatial, (p || "off") as SpatialPreset, finite(a ?? 0.7, 0.7));
-  if (!forceDirectIbApple() && p !== "off" && engine && !engine.graphActive) setBackgroundOutput(false);
+  rewireSpatial(eng);
+  if ((p || "off") !== "off") engageGraphIfNeeded(eng);
+  else if (!dspActive() && eng.apple) setBackgroundOutput(true);
 }
 export function setMonoMode(_m: boolean) {}
 export function setRemaster(p: string, a?: number) {
@@ -407,9 +443,9 @@ export function setRemaster(p: string, a?: number) {
   const eng = ensureEngine();
   eng.remaster = lastRemaster;
   eng.remasterAmt = lastRemasterAmt;
-  if (!forceDirectIbApple() && lastRemaster !== "off" && engine && !engine.graphActive) {
-    setBackgroundOutput(false);
-  }
+  applyCombinedEq(eng);
+  if (lastRemaster !== "off") engageGraphIfNeeded(eng);
+  else if (!dspActive() && eng.apple) setBackgroundOutput(true);
 }
 export function setBalance(v: number) {
   ensureEngine().panner.pan.value = Math.max(-1, Math.min(1, finite(v, 0)));
